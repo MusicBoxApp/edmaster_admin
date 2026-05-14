@@ -3,111 +3,80 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 
 class AuthService {
   final FirebaseAuth _auth = FirebaseAuth.instance;
-  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
 
-  // Stream of auth state changes
-  Stream<User?> get authStateChanges => _auth.authStateChanges();
-
-  User? get currentUser => _auth.currentUser;
-
-  /// Sign in and verify the user has an admin or superadmin role
-  Future<AuthResult> signIn(String email, String password) async {
+  Future<UserCredential?> loginWithEmail(
+    String email,
+    String password,
+  ) async {
     try {
-      final credential = await _auth.signInWithEmailAndPassword(
-        email: email.trim(),
+      return await _auth.signInWithEmailAndPassword(
+        email: email,
+        password: password,
+      );
+    } on FirebaseAuthException catch (e) {
+      throw _handleAuthException(e);
+    }
+  }
+
+  Future<UserCredential?> registerWithEmail(
+    String email,
+    String password,
+    String firstName,
+    String lastName,
+  ) async {
+    try {
+      final credential = await _auth.createUserWithEmailAndPassword(
+        email: email,
         password: password,
       );
 
-      final uid = credential.user?.uid;
-      if (uid == null) return AuthResult.error('Authentication failed.');
+      await _firestore.collection('users').doc(credential.user!.uid).set({
+        'email': email,
+        'firstName': firstName,
+        'lastName': lastName,
+        'role': 'admin',
+        'isActive': true,
+        'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
 
-      // Fetch user role from Firestore
-      final userDoc = await _db.collection('users').doc(uid).get();
-      if (!userDoc.exists) {
-        await _auth.signOut();
-        return AuthResult.error('No account found. Contact your administrator.');
-      }
-
-      final data = userDoc.data()!;
-      final role = data['role'] as String?;
-
-      if (role != 'admin' && role != 'superadmin') {
-        await _auth.signOut();
-        return AuthResult.error('Access denied. Admin accounts only.');
-      }
-
-      return AuthResult.success(
-        uid: uid,
-        email: credential.user!.email ?? email,
-        role: role!,
-        displayName: data['displayName'] as String?,
-        schoolId: data['schoolId'] as String?,
-      );
+      return credential;
     } on FirebaseAuthException catch (e) {
-      return AuthResult.error(_mapFirebaseError(e.code));
+      throw _handleAuthException(e);
+    }
+  }
+
+  Future<void> logout() async {
+    try {
+      await _auth.signOut();
     } catch (e) {
-      return AuthResult.error('An unexpected error occurred.');
+      rethrow;
     }
   }
 
-  Future<void> signOut() => _auth.signOut();
+  Future<void> resetPassword(String email) async {
+    try {
+      await _auth.sendPasswordResetEmail(email: email);
+    } on FirebaseAuthException catch (e) {
+      throw _handleAuthException(e);
+    }
+  }
 
-  Future<void> sendPasswordReset(String email) =>
-      _auth.sendPasswordResetEmail(email: email.trim());
-
-  String _mapFirebaseError(String code) {
-    switch (code) {
+  String _handleAuthException(FirebaseAuthException e) {
+    switch (e.code) {
       case 'user-not-found':
+        return 'No user found with this email';
       case 'wrong-password':
-      case 'invalid-credential':
-        return 'Invalid email or password.';
-      case 'user-disabled':
-        return 'This account has been disabled.';
-      case 'too-many-requests':
-        return 'Too many attempts. Please try again later.';
-      case 'network-request-failed':
-        return 'No internet connection.';
+        return 'Wrong password provided';
+      case 'weak-password':
+        return 'Password is too weak';
+      case 'email-already-in-use':
+        return 'Email already in use';
+      case 'invalid-email':
+        return 'Invalid email address';
       default:
-        return 'Sign in failed. Please try again.';
+        return 'Authentication error: ${e.message}';
     }
   }
-}
-
-class AuthResult {
-  final bool success;
-  final String? errorMessage;
-  final String? uid;
-  final String? email;
-  final String? role;
-  final String? displayName;
-  final String? schoolId;
-
-  const AuthResult._({
-    required this.success,
-    this.errorMessage,
-    this.uid,
-    this.email,
-    this.role,
-    this.displayName,
-    this.schoolId,
-  });
-
-  factory AuthResult.success({
-    required String uid,
-    required String email,
-    required String role,
-    String? displayName,
-    String? schoolId,
-  }) =>
-      AuthResult._(
-        success: true,
-        uid: uid,
-        email: email,
-        role: role,
-        displayName: displayName,
-        schoolId: schoolId,
-      );
-
-  factory AuthResult.error(String message) =>
-      AuthResult._(success: false, errorMessage: message);
 }
